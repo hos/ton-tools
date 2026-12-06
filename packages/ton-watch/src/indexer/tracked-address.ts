@@ -29,6 +29,8 @@ export interface TrackedAddress {
    * account state no longer shows. Cleared when the account exists again.
    */
   deletedLastTx?: TxId | null;
+  /** Failed searches for a deleted account's last transaction: when to retry. */
+  deletedRetry?: { failures: number; at: number };
   /** Frontier and gaps need rechecking at the next maintenance round. */
   needsMaintenance: boolean;
   gapsOpen: number;

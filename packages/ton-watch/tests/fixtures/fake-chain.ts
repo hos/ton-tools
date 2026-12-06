@@ -140,6 +140,8 @@ export interface Faults {
   hideFromListing?: Set<string>;
   /** findTxNear finds nothing. */
   noFindTxNear?: boolean;
+  /** findTxNear fails. */
+  findTxNearFails?: boolean;
   /** getTip honors `after`: waits (up to `maxWaitMs`) for a newer block, like `LiteSource`. */
   waitsForBlocks?: boolean;
 }
@@ -220,6 +222,7 @@ export class FakeSource implements TxSource {
 
   async findTxNear(address: string, lt: bigint): Promise<TxId | null> {
     await this.enter("findTxNear");
+    if (this.faults.findTxNearFails) throw new SourceError("network", "findTxNear failed");
     if (this.faults.noFindTxNear) return null;
     const txs = this.chain.txs(address).filter((t) => t.lt <= lt);
     const t = txs.at(-1);
