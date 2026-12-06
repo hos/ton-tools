@@ -1,8 +1,10 @@
 import { abbreviateAddress, workchainOf } from "../core/address";
 import { classifyError, errorMessage } from "../core/errors";
+import { endsInDeletion } from "../core/transaction";
 import { type TxId, txIdEquals } from "../core/types";
 import type { Metrics } from "../metrics/metrics";
 import type { ChainTip, TxSource } from "../source/source";
+import type { Store } from "../stores/store";
 import { abortable, mapConcurrent } from "../util/async";
 import type { Logger } from "../util/logger";
 import type { IndexerSettings } from "./options";
@@ -27,6 +29,7 @@ export class ChangeDetector {
 
   constructor(
     private readonly source: TxSource,
+    private readonly store: Store,
     private readonly addresses: AddressTable,
     private readonly settings: DetectorSettings,
     private readonly metrics: Metrics,
@@ -150,10 +153,12 @@ export class ChangeDetector {
     const results = await mapConcurrent(targets, this.settings.concurrency, async (tracked) => {
       if (run.stopRequested) return false;
       try {
-        const lastTx = await abortable(
+        let lastTx = await abortable(
           this.source.getLastTx(tracked.state.address, tip, { signal }),
           signal,
         );
+        if (lastTx) tracked.deletedLastTx = undefined;
+        else lastTx = await this.lastTxOfDeleted(tracked, tip, signal);
         this.finishReconciliation(tracked, lastTx);
         tracked.verifiedAt = now;
         const changed = !tracked.observed || !txIdEquals(tracked.observed.lastTx, lastTx);
@@ -167,6 +172,63 @@ export class ChangeDetector {
       }
     });
     return results.every(Boolean);
+  }
+
+  /**
+   * An account that is not in the state may have deleted itself (a transfer of the
+   * whole balance with mode 128+32): that last transaction is then missing from
+   * the state, and `getLastTx` reports none. When transactions of the address
+   * are known, finds the last one, once per deletion. Best effort: a failure is
+   * retried at the next poll.
+   */
+  private async lastTxOfDeleted(
+    tracked: TrackedAddress,
+    tip: ChainTip,
+    signal: AbortSignal,
+  ): Promise<TxId | null> {
+    if (tracked.deletedLastTx !== undefined) return tracked.deletedLastTx;
+    const { address, head } = tracked.state;
+    const seen = tracked.observed?.lastTx ?? null;
+    const known = seen && (!head || seen.lt > head.lt) ? seen : head;
+    if (!known) return null;
+    const label = `[${abbreviateAddress(address)}]`;
+    try {
+      let lastTx = known;
+      if (!(await this.endsInDeletion(address, known, signal))) {
+        const newestLt = tip.shards.reduce((max, top) => (top.endLt > max ? top.endLt : max), 0n);
+        const found = await this.source.findTxNear?.(address, newestLt, { signal });
+        if (found && found.lt > known.lt) {
+          lastTx = found;
+          this.logger.info(
+            `${label} account deleted; found its last transaction at lt ${found.lt}`,
+          );
+        } else {
+          this.logger.warn(
+            `${label} account no longer exists and its last transaction was not found near the tip; ` +
+              `transactions after lt ${known.lt} may be missing`,
+          );
+        }
+      }
+      tracked.deletedLastTx = lastTx;
+      return lastTx;
+    } catch (error) {
+      signal.throwIfAborted();
+      this.metrics.error(classifyError(error), "findDeletedLastTx");
+      this.logger.warn(
+        `${label} looking for a deleted account's last transaction failed:`,
+        errorMessage(error),
+      );
+      return known;
+    }
+  }
+
+  /** Whether `tx` left the account deleted. Read from the store when stored. */
+  private async endsInDeletion(address: string, tx: TxId, signal: AbortSignal): Promise<boolean> {
+    let [record] = await this.store.read(address, tx.lt - 1n, tx.lt, 1);
+    if (!record?.hash.equals(tx.hash)) {
+      [record] = await abortable(this.source.getTransactions(address, tx, 1, { signal }), signal);
+    }
+    return record !== undefined && endsInDeletion(record);
   }
 
   /** Poll mode: 0 while active, then 1, 3, 7… ticks while idle, capped at `maxIdlePollMs`. */

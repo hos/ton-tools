@@ -21,6 +21,7 @@ import type {
   BlockRef,
   ChainTip,
   FindTxNearOptions,
+  GetTipOptions,
   ShardTop,
   SourceCallOptions,
   TxSource,
@@ -59,6 +60,12 @@ const CONNECT_SETTLE_MS = 500;
 const CLIENT_CACHE_ENTRIES = 1000;
 /** How long a lagging server may wait for a block it has not seen yet. */
 const AWAIT_SEQNO_TIMEOUT_MS = 5_000;
+/**
+ * Longest `getTip` wait for the next block. Servers do not reliably answer a
+ * wait that runs out, so the wait is cut on our side and stays well under the
+ * per-call timeout.
+ */
+const MAX_TIP_WAIT_MS = 3_000;
 /** Shard block lt span assumed until two tips have been observed. */
 const DEFAULT_LT_PER_SHARD_BLOCK = 1_000_000;
 
@@ -163,11 +170,21 @@ export class LiteSource implements TxSource {
     return this.pool.stats();
   }
 
-  async getTip(options: SourceCallOptions = {}): Promise<ChainTip> {
+  /**
+   * The current tip. With `after`, waits (up to `maxWaitMs`, at most 3s) for the
+   * masterchain block after it, so a caller sees each new block as soon as a
+   * server has it instead of on its next poll.
+   */
+  async getTip(options: GetTipOptions = {}): Promise<ChainTip> {
+    const { after, maxWaitMs = 0 } = options;
+    const waitMs = Math.min(maxWaitMs, MAX_TIP_WAIT_MS);
     const tip = await this.pool.call(
       "getTip",
       async (client) => {
-        const info = await client.getMasterchainInfoExt();
+        const info =
+          after === undefined || waitMs <= 0
+            ? await client.getMasterchainInfoExt()
+            : await nextMasterchainInfo(client, after + 1, waitMs);
         const shardsInfo = (await client.engine.query(Functions.liteServer_getAllShardsInfo, {
           kind: "liteServer.getAllShardsInfo",
           id: info.last,
@@ -283,6 +300,8 @@ export class LiteSource implements TxSource {
       (shard) => shard.workchain === account.workChain && shardContains(shard.shard, account.hash),
     );
     if (!top) return null;
+    // Past the newest block: search from the newest block.
+    const fromLt = lt < top.endLt ? lt : top.endLt - 1n;
 
     // Budget the search by how often the account shows up in blocks.
     let maxBlocks = this.maxProbeBlocks;
@@ -297,7 +316,8 @@ export class LiteSource implements TxSource {
     let seqno = (
       await this.pool.call(
         "lookupBlock",
-        (client) => client.lookupBlockByLt({ workchain: top.workchain, shard: top.shard, lt }),
+        (client) =>
+          client.lookupBlockByLt({ workchain: top.workchain, shard: top.shard, lt: fromLt }),
         signal,
       )
     ).id.seqno;
@@ -495,4 +515,25 @@ function formatIpv4(ip: number): string {
   return [unsigned >>> 24, (unsigned >>> 16) & 255, (unsigned >>> 8) & 255, unsigned & 255].join(
     ".",
   );
+}
+
+/**
+ * Masterchain info as of block `seqno`, asked to wait until the server has it;
+ * after `waitMs` without an answer, the server's current info instead.
+ */
+async function nextMasterchainInfo(client: LiteClient, seqno: number, waitMs: number) {
+  const waiting = client.getMasterchainInfoExt({ awaitSeqno: seqno, timeout: waitMs });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), waitMs);
+  });
+  try {
+    const info = await Promise.race([waiting, timedOut]);
+    if (info) return info;
+    // The wait may still settle later; nobody is listening by then.
+    waiting.catch(() => {});
+    return await client.getMasterchainInfoExt();
+  } finally {
+    clearTimeout(timer);
+  }
 }

@@ -613,7 +613,8 @@ import type { Store } from "../stores/store";
 import type { Logger } from "../util/logger";
 /**
  * How to find addresses with new transactions:
- * - `poll`: one account-state call per address, idle addresses polled less often.
+ * - `poll`: one account-state call per address per tick (idle addresses less
+ *   often if `maxIdlePollMs` is set). Cheapest for a handful of addresses.
  * - `blocks`: list the transactions of every new shard block once and match
  *   watched addresses; cost does not grow with the number of addresses.
  * - `auto`: `blocks` from `autoBlocksThreshold` addresses on, `poll` below.
@@ -632,13 +633,26 @@ export interface SplitOptions {
 export interface IndexingOptions {
     /** Pages fetched in parallel across all addresses and ranges. Default 16. */
     concurrency?: number;
-    /** How often to look at the chain tip. Default 1000ms. */
+    /**
+     * Longest time between looks at the chain tip. Default 1000ms. With a source
+     * that can wait for blocks (`LiteSource`), each new masterchain block starts a
+     * tick at once, so detection follows the chain, not this interval.
+     */
     tickMs?: number;
     /** See `DetectMode`. Default `auto`. */
     detect?: DetectMode;
-    /** Address count from which `auto` uses `blocks`. Default 50. */
+    /**
+     * Address count from which `auto` uses `blocks`. Default 4: listing a block
+     * costs about as much as polling three addresses.
+     */
     autoBlocksThreshold?: number;
-    /** Poll mode: an address that keeps not changing is polled at most this rarely. Default 30s. */
+    /**
+     * Poll mode: an address that keeps not changing is polled at most this rarely,
+     * backing off from every tick. Default 0: every address at every tick, so a new
+     * transaction is seen within a block. Raising it makes polling cheaper and
+     * slower to notice transactions of idle addresses (and, with `order: "global"`,
+     * delays every address).
+     */
     maxIdlePollMs?: number;
     /** Blocks mode: every address is also checked directly at least this often. Default 10 min. */
     reconcileMs?: number;
@@ -762,6 +776,11 @@ export interface TrackedAddress {
      * last transaction was. `undefined` when not reconciling.
      */
     reconcilingFrom?: TxId | null;
+    /**
+     * Set once the account was found deleted: its last transaction, which the
+     * account state no longer shows. Cleared when the account exists again.
+     */
+    deletedLastTx?: TxId | null;
     /** Frontier and gaps need rechecking at the next maintenance round. */
     needsMaintenance: boolean;
     gapsOpen: number;
@@ -1114,7 +1133,7 @@ import { type ServerDefinition } from "@ton/ls";
 import { LiteClient } from "ton-lite-client";
 import type { TxId, TxRecord } from "../../core/types";
 import { Metrics } from "../../metrics/metrics";
-import type { ChainTip, FindTxNearOptions, SourceCallOptions, TxSource } from "../source";
+import type { ChainTip, FindTxNearOptions, GetTipOptions, SourceCallOptions, TxSource } from "../source";
 import { ServerPool, type ServerPoolOptions, type ServerStats } from "./server-pool";
 export interface LiteSourceOptions extends ServerPoolOptions {
     /** Regular liteservers. Default: mainnet public config. */
@@ -1148,7 +1167,12 @@ export declare class LiteSource implements TxSource {
     static connect(options?: LiteSourceOptions): Promise<LiteSource>;
     /** Load, latency and errors of every liteserver, for status pages. */
     stats(): ServerStats[];
-    getTip(options?: SourceCallOptions): Promise<ChainTip>;
+    /**
+     * The current tip. With `after`, waits (up to `maxWaitMs`, at most 3s) for the
+     * masterchain block after it, so a caller sees each new block as soon as a
+     * server has it instead of on its next poll.
+     */
+    getTip(options?: GetTipOptions): Promise<ChainTip>;
     getLastTx(address: string, tip: ChainTip, options?: SourceCallOptions): Promise<TxId | null>;
     getTransactions(address: string, from: TxId, count: number, options?: SourceCallOptions): Promise<TxRecord[]>;
     getTouchedAccounts(prev: ChainTip, next: ChainTip, workchains: ReadonlySet<number>, options?: SourceCallOptions): Promise<Map<string, TxId> | null>;
@@ -1300,6 +1324,17 @@ export interface ChainTip {
     syncLt: bigint;
 }
 export type { SourceCallOptions };
+/** Options of `TxSource.getTip`. */
+export interface GetTipOptions extends SourceCallOptions {
+    /**
+     * Seqno of the newest masterchain block the caller already has. A source that
+     * can wait for blocks answers as soon as a newer one exists, but after at most
+     * `maxWaitMs`, then with whatever tip it has. Sources that cannot wait ignore it.
+     */
+    after?: number;
+    /** Longest wait for a block newer than `after`. */
+    maxWaitMs?: number;
+}
 /** Options of `TxSource.findTxNear`. */
 export interface FindTxNearOptions extends SourceCallOptions {
     /** Average lt distance between the account's transactions, to budget the search. */
@@ -1315,7 +1350,7 @@ export interface FindTxNearOptions extends SourceCallOptions {
  * added in minor versions. Exported from `@ton/watch/advanced`.
  */
 export interface TxSource {
-    getTip(options?: SourceCallOptions): Promise<ChainTip>;
+    getTip(options?: GetTipOptions): Promise<ChainTip>;
     /** Last transaction of `address` as of `tip`, or null if it has none. */
     getLastTx(address: string, tip: ChainTip, options?: SourceCallOptions): Promise<TxId | null>;
     /**
@@ -1330,7 +1365,8 @@ export interface TxSource {
      */
     getTouchedAccounts?(prev: ChainTip, next: ChainTip, workchains: ReadonlySet<number>, options?: SourceCallOptions): Promise<Map<string, TxId> | null>;
     /**
-     * Optional: some transaction of `address` with lt at or below `lt`, close to it.
+     * Optional: some transaction of `address` with lt at or below `lt`, close to it
+     * (an `lt` past the newest block searches from the newest block).
      * Lets the indexer cut one long missing range into pieces fetched in parallel
      * (a single range is otherwise a strictly sequential walk, one page per round
      * trip). Returns null when nothing is found cheaply.

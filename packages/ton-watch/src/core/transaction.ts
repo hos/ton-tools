@@ -1,4 +1,4 @@
-import { type Cell, loadTransaction } from "@ton/core";
+import { Cell, loadTransaction } from "@ton/core";
 
 import type { TxRecord } from "./types";
 
@@ -21,4 +21,10 @@ export function recordFromCell(cell: Cell, rawAddress: string): TxRecord {
 /** A 256-bit hash held as a bigint (as `@ton/core` parses it) to its 32-byte form. */
 function hashToBuffer(hash: bigint): Buffer {
   return Buffer.from(hash.toString(16).padStart(HASH_BYTES * 2, "0"), "hex");
+}
+
+/** Whether the transaction left its account deleted (end status `nonexist`). */
+export function endsInDeletion(record: TxRecord): boolean {
+  const tx = loadTransaction(Cell.fromBoc(record.boc)[0]!.beginParse());
+  return tx.endStatus === "non-existing";
 }

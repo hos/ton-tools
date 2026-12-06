@@ -6,6 +6,7 @@ import type { DetectMode, IndexerSettings } from "../../src/indexer/options";
 import { AddressTable } from "../../src/indexer/tracked-address";
 import { Metrics } from "../../src/metrics/metrics";
 import type { ChainTip, TxSource } from "../../src/source/source";
+import { MemoryStore } from "../../src/stores/memory/memory-store";
 import { silentLogger } from "../../src/util/logger";
 import { fakeAddress } from "../fixtures/fake-chain";
 
@@ -87,6 +88,7 @@ function setup(
   const metrics = new Metrics();
   const detector = new ChangeDetector(
     source,
+    new MemoryStore(),
     table,
     {
       concurrency: 4,

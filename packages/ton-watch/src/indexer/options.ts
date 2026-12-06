@@ -7,7 +7,8 @@ import { assertPositiveInteger, invalidOption } from "../util/validate";
 
 /**
  * How to find addresses with new transactions:
- * - `poll`: one account-state call per address, idle addresses polled less often.
+ * - `poll`: one account-state call per address per tick (idle addresses less
+ *   often if `maxIdlePollMs` is set). Cheapest for a handful of addresses.
  * - `blocks`: list the transactions of every new shard block once and match
  *   watched addresses; cost does not grow with the number of addresses.
  * - `auto`: `blocks` from `autoBlocksThreshold` addresses on, `poll` below.
@@ -28,13 +29,26 @@ export interface SplitOptions {
 export interface IndexingOptions {
   /** Pages fetched in parallel across all addresses and ranges. Default 16. */
   concurrency?: number;
-  /** How often to look at the chain tip. Default 1000ms. */
+  /**
+   * Longest time between looks at the chain tip. Default 1000ms. With a source
+   * that can wait for blocks (`LiteSource`), each new masterchain block starts a
+   * tick at once, so detection follows the chain, not this interval.
+   */
   tickMs?: number;
   /** See `DetectMode`. Default `auto`. */
   detect?: DetectMode;
-  /** Address count from which `auto` uses `blocks`. Default 50. */
+  /**
+   * Address count from which `auto` uses `blocks`. Default 4: listing a block
+   * costs about as much as polling three addresses.
+   */
   autoBlocksThreshold?: number;
-  /** Poll mode: an address that keeps not changing is polled at most this rarely. Default 30s. */
+  /**
+   * Poll mode: an address that keeps not changing is polled at most this rarely,
+   * backing off from every tick. Default 0: every address at every tick, so a new
+   * transaction is seen within a block. Raising it makes polling cheaper and
+   * slower to notice transactions of idle addresses (and, with `order: "global"`,
+   * delays every address).
+   */
   maxIdlePollMs?: number;
   /** Blocks mode: every address is also checked directly at least this often. Default 10 min. */
   reconcileMs?: number;
@@ -99,8 +113,8 @@ export const DEFAULT_SETTINGS: IndexerSettings = {
   concurrency: 16,
   tickMs: 1_000,
   detect: "auto",
-  autoBlocksThreshold: 50,
-  maxIdlePollMs: 30_000,
+  autoBlocksThreshold: 4,
+  maxIdlePollMs: 0,
   reconcileMs: 600_000,
   gapScanMs: 60_000,
   retryMinMs: 1_000,

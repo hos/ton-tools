@@ -301,4 +301,79 @@ describe("change detection cost", () => {
     await expectComplete(store, chain, addresses);
     expect(indexer.metrics.get("ton_watch_detect_fallbacks_total")).toBeGreaterThan(0);
   });
+
+  test("a deleted account's last transaction is indexed, also when found after a restart", async () => {
+    for (const detect of ["poll", "blocks"] as const) {
+      const { chain, addresses, store, source } = await setup(2, 10);
+      const [gone] = addresses as [string];
+      const indexer = new Indexer({ store, source, detect });
+      await indexer.syncOnce();
+      chain.addTx(gone, { deletes: true });
+      chain.seal();
+      await indexer.syncOnce();
+      await expectComplete(store, chain, addresses);
+
+      // Deleted while nothing was running: a new indexer only sees "no state".
+      const later = await setup(2, 10);
+      await new Indexer({ store: later.store, source: later.source, detect }).syncOnce();
+      later.chain.addTx(later.addresses[0]!, { deletes: true });
+      later.chain.seal();
+      await new Indexer({ store: later.store, source: later.source, detect }).syncOnce();
+      await expectComplete(later.store, later.chain, later.addresses);
+    }
+  });
+
+  test("an already stored deletion is recognised from the store, without searching blocks", async () => {
+    const { chain, addresses, store, source } = await setup(1, 5);
+    await new Indexer({ store, source, detect: "poll" }).syncOnce();
+    chain.addTx(addresses[0]!, { deletes: true });
+    chain.seal();
+    await new Indexer({ store, source, detect: "poll" }).syncOnce();
+    await expectComplete(store, chain, addresses);
+    const searches = source.calls.findTxNear ?? 0;
+    await new Indexer({ store, source, detect: "poll" }).syncOnce();
+    expect(source.calls.findTxNear ?? 0).toBe(searches);
+  });
+
+  test("a deleted account whose last transaction cannot be found is searched once, not every tick", async () => {
+    const { chain, addresses, store, source } = await setup(1, 5);
+    const indexer = new Indexer({ store, source, detect: "poll" });
+    await indexer.syncOnce();
+    source.faults = { noFindTxNear: true };
+    chain.addTx(addresses[0]!, { deletes: true });
+    chain.seal();
+    for (let i = 0; i < 5; i++) await indexer.tick();
+    expect(source.calls.findTxNear).toBe(1);
+  });
+
+  test("ticks on each new block when the source can wait for blocks", async () => {
+    const { chain, addresses, store, source } = await setup(1, 2, {
+      faults: { waitsForBlocks: true },
+    });
+    // A timer-paced loop would not tick again within this test.
+    const indexer = new Indexer({ store, source, tickMs: 60_000 });
+    await indexer.syncOnce();
+    indexer.start();
+    try {
+      await new Promise((r) => setTimeout(r, 20));
+      chain.grow(addresses, 1);
+      const deadline = Date.now() + 2_000;
+      while ((await store.read(addresses[0]!, 0n, 1n << 62n, 100)).length < 3) {
+        if (Date.now() > deadline) throw new Error("new transaction not indexed");
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    } finally {
+      await indexer.stop();
+    }
+  });
+
+  test("a source that cannot wait for blocks is still asked at most once per tickMs", async () => {
+    const { store, source } = await setup(1, 2);
+    const indexer = new Indexer({ store, source, tickMs: 60_000 });
+    indexer.start();
+    await new Promise((r) => setTimeout(r, 100));
+    await indexer.stop();
+    // The first tick sees a new tip, so the next starts at once; then it waits.
+    expect(source.calls.getTip).toBe(2);
+  });
 });
