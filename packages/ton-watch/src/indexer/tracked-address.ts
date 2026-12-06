@@ -24,6 +24,11 @@ export interface TrackedAddress {
    * last transaction was. `undefined` when not reconciling.
    */
   reconcilingFrom?: TxId | null;
+  /**
+   * Set once the account was found deleted: its last transaction, which the
+   * account state no longer shows. Cleared when the account exists again.
+   */
+  deletedLastTx?: TxId | null;
   /** Frontier and gaps need rechecking at the next maintenance round. */
   needsMaintenance: boolean;
   gapsOpen: number;

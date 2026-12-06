@@ -5,6 +5,27 @@ All notable changes to ton-watch are documented here. The format follows
 [stability policy](docs/stability.md) (semver, where a 0.x minor release
 may break and a patch release never does).
 
+## [Unreleased]
+
+### Changed
+
+- New transactions are seen within about one block. With `LiteSource` each
+  tick now waits on the liteserver for the next masterchain block instead of
+  sleeping `tickMs`; `tickMs` (default 1000) is only the longest time between
+  looks. `TxSource.getTip()` accepts `{ after, maxWaitMs }` for this; sources
+  that cannot wait ignore it.
+- Defaults: `maxIdlePollMs` is 0 (poll every address on every tick, no idle
+  backoff), and `detect: "auto"` switches to `blocks` from 4 addresses instead
+  of 50, which keeps the call cost bounded. Set them back explicitly
+  (`maxIdlePollMs: 30_000`, `autoBlocksThreshold: 50`) for the old behaviour.
+
+### Fixed
+
+- An account whose last transaction deleted it (end status nonexist, e.g. a
+  wallet emptied with send mode 128+32) no longer leaves that transaction
+  unindexed: the liteserver reports no state for it, so the indexer now finds
+  the last transaction near the newest block instead.
+
 ## [0.1.3] - 2026-10-07
 
 ### Changed

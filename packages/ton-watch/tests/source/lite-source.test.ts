@@ -353,6 +353,37 @@ describe("getTip", () => {
   });
 });
 
+describe("getTip waiting for the next block", () => {
+  const layout = { 0: { seqno: 1, endLt: 1n } };
+
+  test("asks the server to answer once the block after `after` exists", async () => {
+    const client = tipClient([{ seqno: 8, shards: layout }]);
+    const source = sourceOver([client]);
+    expect((await source.getTip({ after: 7, maxWaitMs: 1_000 })).seqno).toBe(8);
+    expect(client.getMasterchainInfoExt).toHaveBeenCalledWith({ awaitSeqno: 8, timeout: 1_000 });
+  });
+
+  test("a wait the server never answers ends after maxWaitMs with the current tip", async () => {
+    const client = tipClient([{ seqno: 7, shards: layout }]);
+    const plain = client.getMasterchainInfoExt.getMockImplementation()!;
+    client.getMasterchainInfoExt.mockImplementation((args?: unknown) =>
+      args ? new Promise(() => {}) : plain(),
+    );
+    const source = sourceOver([client]);
+    const started = Date.now();
+    expect((await source.getTip({ after: 7, maxWaitMs: 30 })).seqno).toBe(7);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(client.getMasterchainInfoExt).toHaveBeenCalledTimes(2);
+    expect(serverPoolOf(source).stats()[0]!.errors).toEqual({});
+  });
+
+  test("without `after` it does not wait", async () => {
+    const client = tipClient([{ seqno: 7, shards: layout }]);
+    await sourceOver([client]).getTip({ maxWaitMs: 1_000 });
+    expect(client.getMasterchainInfoExt).toHaveBeenCalledWith();
+  });
+});
+
 describe("getLastTx", () => {
   test.each([
     ["active", "active basechain account"],

@@ -35,6 +35,18 @@ export interface ChainTip {
 
 export type { SourceCallOptions };
 
+/** Options of `TxSource.getTip`. */
+export interface GetTipOptions extends SourceCallOptions {
+  /**
+   * Seqno of the newest masterchain block the caller already has. A source that
+   * can wait for blocks answers as soon as a newer one exists, but after at most
+   * `maxWaitMs`, then with whatever tip it has. Sources that cannot wait ignore it.
+   */
+  after?: number;
+  /** Longest wait for a block newer than `after`. */
+  maxWaitMs?: number;
+}
+
 /** Options of `TxSource.findTxNear`. */
 export interface FindTxNearOptions extends SourceCallOptions {
   /** Average lt distance between the account's transactions, to budget the search. */
@@ -51,7 +63,7 @@ export interface FindTxNearOptions extends SourceCallOptions {
  * added in minor versions. Exported from `@ton/watch/advanced`.
  */
 export interface TxSource {
-  getTip(options?: SourceCallOptions): Promise<ChainTip>;
+  getTip(options?: GetTipOptions): Promise<ChainTip>;
 
   /** Last transaction of `address` as of `tip`, or null if it has none. */
   getLastTx(address: string, tip: ChainTip, options?: SourceCallOptions): Promise<TxId | null>;
@@ -80,7 +92,8 @@ export interface TxSource {
   ): Promise<Map<string, TxId> | null>;
 
   /**
-   * Optional: some transaction of `address` with lt at or below `lt`, close to it.
+   * Optional: some transaction of `address` with lt at or below `lt`, close to it
+   * (an `lt` past the newest block searches from the newest block).
    * Lets the indexer cut one long missing range into pieces fetched in parallel
    * (a single range is otherwise a strictly sequential walk, one page per round
    * trip). Returns null when nothing is found cheaply.

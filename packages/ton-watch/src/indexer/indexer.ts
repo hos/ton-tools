@@ -100,6 +100,7 @@ export class Indexer extends EventEmitter<IndexerEventMap> {
     });
     this.detector = new ChangeDetector(
       this.source,
+      this.store,
       this.addresses,
       this.settings,
       this.metrics,
@@ -129,7 +130,11 @@ export class Indexer extends EventEmitter<IndexerEventMap> {
     return this.tip;
   }
 
-  /** Ticks every `tickMs` until `stop()`. */
+  /**
+   * Ticks until `stop()`: at once on each new masterchain block when the source
+   * can wait for blocks (`LiteSource` can), otherwise every `tickMs`; never less
+   * often than every `tickMs`.
+   */
   start(): void {
     if (this.running) return;
     this.running = true;
@@ -143,7 +148,11 @@ export class Indexer extends EventEmitter<IndexerEventMap> {
       if (this.currentTick) await this.currentTick;
       if (!isCurrent()) return;
       const run = this.run;
-      const tick = this.tick().catch((error) => {
+      const startedAt = Date.now();
+      const before = this.tip?.seqno;
+      let failed = false;
+      const tick = this.runTick(true).catch((error) => {
+        failed = true;
         if (run.signal.aborted) return;
         this.metrics.error(classifyError(error), "tick");
         this.logger.warn("tick failed:", errorMessage(error));
@@ -151,7 +160,12 @@ export class Indexer extends EventEmitter<IndexerEventMap> {
       this.currentTick = tick;
       await tick;
       if (this.currentTick === tick) this.currentTick = null;
-      if (isCurrent()) this.tickTimer = setTimeout(loop, this.settings.tickMs);
+      if (!isCurrent()) return;
+      // A new block: look for the next one right away (the source waits for it).
+      // Otherwise keep to one tick per `tickMs`.
+      const advanced = !failed && this.tip !== null && this.tip.seqno !== before;
+      const delay = advanced ? 0 : Math.max(0, this.settings.tickMs - (Date.now() - startedAt));
+      this.tickTimer = setTimeout(loop, delay);
     };
     void loop();
   }
@@ -178,9 +192,30 @@ export class Indexer extends EventEmitter<IndexerEventMap> {
 
   /** One detection + maintenance round. Exposed for tests and one-shot tools. */
   async tick(): Promise<void> {
+    await this.runTick(false);
+  }
+
+  /** A tick; with `waitForBlock`, first waits up to `tickMs` for a block after the last tip. */
+  private async runTick(waitForBlock: boolean): Promise<void> {
     const run = this.run;
     const { signal } = run;
-    const tip = await abortable(this.source.getTip({ signal }), signal);
+    let tip: ChainTip;
+    if (waitForBlock && this.tip) {
+      // Waiting for a block has nothing to finish: a stop ends it at once.
+      const waitSignal = run.stopSignal;
+      const after = this.tip.seqno;
+      try {
+        tip = await abortable(
+          this.source.getTip({ signal: waitSignal, after, maxWaitMs: this.settings.tickMs }),
+          waitSignal,
+        );
+      } catch (error) {
+        if (run.stopRequested) return;
+        throw error;
+      }
+    } else {
+      tip = await abortable(this.source.getTip({ signal }), signal);
+    }
     this.tip = tip;
     this.lastTickAt = Date.now();
     this.metrics.set("ton_watch_tip_seqno", tip.seqno);

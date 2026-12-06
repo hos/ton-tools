@@ -3,7 +3,7 @@ import { beginCell, Dictionary, storeTransaction, type Transaction } from "@ton/
 import { SourceError } from "../../src/core/errors";
 import type { TxId, TxRecord } from "../../src/core/types";
 import { Metrics } from "../../src/metrics/metrics";
-import type { ChainTip, SourceCallOptions, TxSource } from "../../src/source/source";
+import type { ChainTip, GetTipOptions, SourceCallOptions, TxSource } from "../../src/source/source";
 
 /** Deterministic PRNG (mulberry32). */
 export function rng(seed: number) {
@@ -30,11 +30,18 @@ export class FakeChain {
   utime = 1_700_000_000;
   private lt = 1_000_000n;
   readonly accounts = new Map<string, TxRecord[]>();
+  /** Accounts whose last transaction deleted them: no state, so `getLastTx` finds none. */
+  readonly deleted = new Set<string>();
   readonly blocks: { seqno: number; txs: TxRecord[] }[] = [];
   private current: TxRecord[] = [];
 
-  /** Appends one transaction to `address` in the block being built. */
-  addTx(address: string): TxRecord {
+  /**
+   * Appends one transaction to `address` in the block being built; with
+   * `deletes`, one that leaves the account deleted (end status nonexist).
+   */
+  addTx(address: string, { deletes = false }: { deletes?: boolean } = {}): TxRecord {
+    if (deletes) this.deleted.add(address);
+    else this.deleted.delete(address);
     const chain = this.accounts.get(address) ?? [];
     this.accounts.set(address, chain);
     const prev = chain.at(-1);
@@ -47,7 +54,7 @@ export class FakeChain {
       now: this.utime,
       outMessagesCount: 0,
       oldStatus: "active",
-      endStatus: "active",
+      endStatus: deletes ? "non-existing" : "active",
       inMessage: null as any,
       outMessages: Dictionary.empty(Dictionary.Keys.Uint(15), null as any),
       totalFees: { coins: BigInt(chain.length) },
@@ -133,6 +140,8 @@ export interface Faults {
   hideFromListing?: Set<string>;
   /** findTxNear finds nothing. */
   noFindTxNear?: boolean;
+  /** getTip honors `after`: waits (up to `maxWaitMs`) for a newer block, like `LiteSource`. */
+  waitsForBlocks?: boolean;
 }
 
 /** `TxSource` over a `FakeChain` with injectable faults; counts calls per method. */
@@ -170,13 +179,21 @@ export class FakeSource implements TxSource {
     }
   }
 
-  async getTip() {
+  async getTip(options: GetTipOptions = {}) {
     await this.enter("getTip");
+    const { after, maxWaitMs = 0 } = options;
+    if (this.faults.waitsForBlocks && after !== undefined) {
+      const until = Date.now() + maxWaitMs;
+      while (this.chain.tip().seqno <= after && Date.now() < until && !options.signal?.aborted) {
+        await new Promise((r) => setTimeout(r, 1));
+      }
+    }
     return this.chain.tip();
   }
 
   async getLastTx(address: string, tip: ChainTip): Promise<TxId | null> {
     await this.enter("getLastTx");
+    if (this.chain.deleted.has(address)) return null;
     const txs = this.chain.txs(address).filter((t) => t.lt <= tip.syncLt);
     const last = txs.at(-1);
     return last ? { lt: last.lt, hash: last.hash } : null;
