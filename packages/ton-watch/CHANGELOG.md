@@ -5,6 +5,24 @@ All notable changes to ton-watch are documented here. The format follows
 [stability policy](docs/stability.md) (semver, where a 0.x minor release
 may break and a patch release never does).
 
+## [0.2.1] - 2026-12-06
+
+### Fixed
+
+- A new transaction on an account that stays deleted (a bounced message to a
+  deleted wallet) was missed in `poll` mode, and in `blocks` mode its listed
+  transaction was overwritten by the older deletion at the next reconciliation.
+  While any watched account is deleted, its transactions now come from block
+  listings (in `poll` mode this costs one listing per block). Not covered:
+  transactions of an already deleted account made while ton-watch was not
+  running.
+- A failed search for a deleted account's last transaction was retried on every
+  block; it now backs off (doubling from `tickMs`, up to 5 minutes).
+- Docs: the 0.2.0 latency claim ("within about one block, ~0.4 s") counted from
+  the masterchain block. From the transaction's time it is ~1.7 s median on
+  mainnet, most of it the chain's own confirmation (see
+  [performance](docs/performance.md)).
+
 ## [0.2.0] - 2026-12-06
 
 ### Changed
@@ -106,6 +124,7 @@ must be published first (it provides `LiteConnection`).
   `/metrics` (Prometheus, with `ton_watch_build_info` and opt-in per-address
   series), `/status` (unstable).
 
+[0.2.1]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.2.1
 [0.2.0]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.2.0
 [0.1.3]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.1.3
 [0.1.2]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.1.2

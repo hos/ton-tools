@@ -11,6 +11,9 @@ import type { IndexerSettings } from "./options";
 import { Run } from "./run";
 import type { AddressTable, TrackedAddress } from "./tracked-address";
 
+/** Longest wait between searches for a deleted account's last transaction. */
+const MAX_DELETED_RETRY_MS = 5 * 60_000;
+
 type DetectorSettings = Pick<
   IndexerSettings,
   "concurrency" | "tickMs" | "detect" | "autoBlocksThreshold" | "maxIdlePollMs" | "reconcileMs"
@@ -26,6 +29,12 @@ export class ChangeDetector {
   private lastDetectedTip: ChainTip | null = null;
   /** Block listing is only trusted once every address has a verified starting point. */
   private blocksVerified = false;
+  /**
+   * Deleted accounts have no state to poll, so their new transactions (a bounce,
+   * say) are only seen in block listings: the tip up to which blocks were listed
+   * for them. Null while no tracked account is deleted.
+   */
+  private deletedListedTip: ChainTip | null = null;
 
   constructor(
     private readonly source: TxSource,
@@ -67,16 +76,101 @@ export class ChangeDetector {
   private async detectNewBlocks(tip: ChainTip, run: Run): Promise<void> {
     const now = Date.now();
     let toPoll: TrackedAddress[];
+    let listedFrom: ChainTip | null = null;
     if (this.useBlocks() && this.lastDetectedTip && this.blocksVerified) {
-      toPoll = await this.matchBlockListing(this.lastDetectedTip, tip, now, run);
+      const listed = await this.matchBlockListing(this.lastDetectedTip, tip, now, run);
+      toPoll = listed.toPoll;
+      if (listed.ok) listedFrom = this.lastDetectedTip;
     } else {
       const blocks = this.useBlocks();
       toPoll = this.addresses
         .all()
         .filter((tracked) => blocks || !tracked.observed || tracked.nextPollAt <= now);
     }
+    await this.listDeleted(tip, listedFrom, run);
     const allPolled = await this.poll(toPoll, tip, run);
     if (this.useBlocks()) this.blocksVerified = allPolled;
+    // Accounts found deleted in this poll: their last transaction was looked up
+    // as of this tip, so listing for them starts here.
+    if (!this.deletedListedTip && this.anyDeleted()) this.deletedListedTip = tip;
+  }
+
+  private anyDeleted(): boolean {
+    return this.addresses.all().some((tracked) => tracked.deletedLastTx);
+  }
+
+  /**
+   * Brings deleted accounts up to `tip` from block listings: by the listing this
+   * tick already made (`listedFrom`), or by listing the blocks since
+   * `deletedListedTip` for them alone. A failed listing is retried over the
+   * longer range at the next tick.
+   */
+  private async listDeleted(tip: ChainTip, listedFrom: ChainTip | null, run: Run): Promise<void> {
+    if (!this.anyDeleted()) {
+      this.deletedListedTip = null;
+      return;
+    }
+    const from = this.deletedListedTip;
+    if (!from || from.seqno >= tip.seqno || !this.source.getTouchedAccounts) return;
+    if (listedFrom && listedFrom.seqno <= from.seqno) {
+      this.deletedListedTip = tip;
+      return;
+    }
+    const deleted = this.addresses.all().filter((tracked) => tracked.deletedLastTx);
+    const touched = await this.listTouched(
+      from,
+      tip,
+      deleted.map((tracked) => tracked.state.address),
+      run,
+    );
+    if (touched === undefined) return;
+    if (touched === null) {
+      // Too far behind (or a split/merge): what happened in between is unknown.
+      this.logger.warn(
+        `cannot list blocks ${from.seqno}..${tip.seqno} for deleted accounts; ` +
+          "transactions of deleted accounts in that range may be missing",
+      );
+    } else {
+      for (const tracked of deleted) this.applyListed(tracked, touched);
+    }
+    this.deletedListedTip = tip;
+  }
+
+  /**
+   * `getTouchedAccounts` for `addresses`' workchains: undefined when the call
+   * failed, null when the source cannot tell.
+   */
+  private async listTouched(
+    prev: ChainTip,
+    tip: ChainTip,
+    addresses: string[],
+    run: Run,
+  ): Promise<Map<string, TxId> | null | undefined> {
+    const { signal } = run;
+    try {
+      return await abortable(
+        this.source.getTouchedAccounts!(prev, tip, new Set(addresses.map(workchainOf)), {
+          signal,
+        }),
+        signal,
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      this.metrics.error(classifyError(error), "getTouchedAccounts");
+      this.logger.warn("block listing failed:", errorMessage(error));
+      return undefined;
+    }
+  }
+
+  /** Applies a block listing's newest transaction of `tracked`, if newer. */
+  private applyListed(tracked: TrackedAddress, touched: Map<string, TxId>): void {
+    // Raw addresses may be stored in either hex case; block listings are lowercase.
+    const hit = touched.get(tracked.state.address.toLowerCase());
+    if (!hit) return;
+    const deleted = tracked.deletedLastTx;
+    if (deleted && hit.lt > deleted.lt) tracked.deletedLastTx = hit;
+    const observed = tracked.observed;
+    if (observed && (!observed.lastTx || hit.lt > observed.lastTx.lt)) observed.lastTx = hit;
   }
 
   /**
@@ -89,23 +183,11 @@ export class ChangeDetector {
     tip: ChainTip,
     now: number,
     run: Run,
-  ): Promise<TrackedAddress[]> {
-    const workchains = new Set(this.addresses.addresses().map(workchainOf));
-    const { signal } = run;
-    let touched: Map<string, TxId> | null = null;
-    try {
-      touched = await abortable(
-        this.source.getTouchedAccounts!(prev, tip, workchains, { signal }),
-        signal,
-      );
-    } catch (error) {
-      signal.throwIfAborted();
-      this.metrics.error(classifyError(error), "getTouchedAccounts");
-      this.logger.warn("block listing failed, polling instead:", errorMessage(error));
-    }
+  ): Promise<{ toPoll: TrackedAddress[]; ok: boolean }> {
+    const touched = await this.listTouched(prev, tip, this.addresses.addresses(), run);
     if (!touched) {
       this.metrics.inc("ton_watch_detect_fallbacks_total");
-      return this.addresses.all();
+      return { toPoll: this.addresses.all(), ok: false };
     }
 
     const toPoll: TrackedAddress[] = [];
@@ -115,9 +197,7 @@ export class ChangeDetector {
         toPoll.push(tracked);
         continue;
       }
-      // Raw addresses may be stored in either hex case; block listings are lowercase.
-      const hit = touched.get(tracked.state.address.toLowerCase());
-      if (hit && (!observed.lastTx || hit.lt > observed.lastTx.lt)) observed.lastTx = hit;
+      this.applyListed(tracked, touched);
       observed.syncLt = tip.syncLt;
       observed.utime = tip.utime;
     }
@@ -125,7 +205,7 @@ export class ChangeDetector {
       tracked.reconcilingFrom = tracked.observed!.lastTx;
       toPoll.push(tracked);
     }
-    return toPoll;
+    return { toPoll, ok: true };
   }
 
   /**
@@ -157,8 +237,10 @@ export class ChangeDetector {
           this.source.getLastTx(tracked.state.address, tip, { signal }),
           signal,
         );
-        if (lastTx) tracked.deletedLastTx = undefined;
-        else lastTx = await this.lastTxOfDeleted(tracked, tip, signal);
+        if (lastTx) {
+          tracked.deletedLastTx = undefined;
+          tracked.deletedRetry = undefined;
+        } else lastTx = await this.lastTxOfDeleted(tracked, tip, signal);
         this.finishReconciliation(tracked, lastTx);
         tracked.verifiedAt = now;
         const changed = !tracked.observed || !txIdEquals(tracked.observed.lastTx, lastTx);
@@ -178,8 +260,9 @@ export class ChangeDetector {
    * An account that is not in the state may have deleted itself (a transfer of the
    * whole balance with mode 128+32): that last transaction is then missing from
    * the state, and `getLastTx` reports none. When transactions of the address
-   * are known, finds the last one, once per deletion. Best effort: a failure is
-   * retried at the next poll.
+   * are known, finds the last one, once per deletion; later transactions of the
+   * still-deleted account come from block listings (`listDeleted`). Best effort:
+   * a failed search is retried with backoff, `known` standing in meanwhile.
    */
   private async lastTxOfDeleted(
     tracked: TrackedAddress,
@@ -191,6 +274,8 @@ export class ChangeDetector {
     const seen = tracked.observed?.lastTx ?? null;
     const known = seen && (!head || seen.lt > head.lt) ? seen : head;
     if (!known) return null;
+    const retry = tracked.deletedRetry;
+    if (retry && Date.now() < retry.at) return known;
     const label = `[${abbreviateAddress(address)}]`;
     try {
       let lastTx = known;
@@ -210,12 +295,16 @@ export class ChangeDetector {
         }
       }
       tracked.deletedLastTx = lastTx;
+      tracked.deletedRetry = undefined;
       return lastTx;
     } catch (error) {
       signal.throwIfAborted();
       this.metrics.error(classifyError(error), "findDeletedLastTx");
+      const failures = (tracked.deletedRetry?.failures ?? 0) + 1;
+      const delayMs = Math.min(MAX_DELETED_RETRY_MS, this.settings.tickMs * 2 ** failures);
+      tracked.deletedRetry = { failures, at: Date.now() + delayMs };
       this.logger.warn(
-        `${label} looking for a deleted account's last transaction failed:`,
+        `${label} looking for a deleted account's last transaction failed (retry in ${delayMs} ms):`,
         errorMessage(error),
       );
       return known;

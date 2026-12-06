@@ -346,6 +346,47 @@ describe("change detection cost", () => {
     expect(source.calls.findTxNear).toBe(1);
   });
 
+  test("a transaction on an account that stays deleted (a bounce) is found by block listing", async () => {
+    for (const detect of ["poll", "blocks"] as const) {
+      const { chain, addresses, store, source } = await setup(detect === "poll" ? 1 : 2, 5);
+      const [gone] = addresses as [string];
+      const indexer = new Indexer({ store, source, detect });
+      await indexer.syncOnce();
+      chain.addTx(gone, { deletes: true });
+      chain.seal();
+      await indexer.syncOnce();
+      chain.addTx(gone, { deletes: true });
+      chain.seal();
+      await indexer.syncOnce();
+      await expectComplete(store, chain, addresses);
+
+      // After a restart, from the first tick on.
+      const restarted = new Indexer({ store, source, detect });
+      await restarted.syncOnce();
+      chain.addTx(gone, { deletes: true });
+      chain.seal();
+      await restarted.syncOnce();
+      await expectComplete(store, chain, addresses);
+    }
+  });
+
+  test("a failed search for a deleted account's last transaction backs off", async () => {
+    const { chain, addresses, store, source } = await setup(1, 5);
+    const indexer = new Indexer({ store, source, detect: "poll" });
+    await indexer.syncOnce();
+    source.faults = { findTxNearFails: true };
+    const [gone] = addresses as [string];
+    // Deleted before the indexer saw the previous transaction, so it must search.
+    chain.addTx(gone);
+    chain.addTx(gone, { deletes: true });
+    chain.seal();
+    for (let i = 0; i < 5; i++) {
+      chain.seal();
+      await indexer.tick();
+    }
+    expect(source.calls.findTxNear).toBe(1);
+  });
+
   test("ticks on each new block when the source can wait for blocks", async () => {
     const { chain, addresses, store, source } = await setup(1, 2, {
       faults: { waitsForBlocks: true },
