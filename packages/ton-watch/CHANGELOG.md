@@ -5,6 +5,16 @@ All notable changes to ton-watch are documented here. The format follows
 [stability policy](docs/stability.md) (semver, where a 0.x minor release
 may break and a patch release never does).
 
+## [0.2.2] - 2026-12-10
+
+### Fixed
+
+- A corrupted liteserver stream (seen after the network dropped and came back)
+  crashed the host process under Node with an uncaught `ADNLPacket: Bad packet
+  hash.` thrown from adnl's socket listener. The connection to that server is now
+  dropped and reconnected, and its pending queries retried, like any other
+  disconnect. Requires `@ton/ls` 0.0.6.
+
 ## [0.2.1] - 2026-12-06
 
 ### Fixed
@@ -124,6 +134,7 @@ must be published first (it provides `LiteConnection`).
   `/metrics` (Prometheus, with `ton_watch_build_info` and opt-in per-address
   series), `/status` (unstable).
 
+[0.2.2]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.2.2
 [0.2.1]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.2.1
 [0.2.0]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.2.0
 [0.1.3]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.1.3

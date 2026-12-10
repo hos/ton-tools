@@ -33,6 +33,8 @@ export interface FakeLiteserverOptions {
   silent?: boolean;
   /** Answer queries other than the tip ones with this error instead of never. */
   errorMessage?: string;
+  /** Send this many answers (counted across connections) with a wrong packet hash. */
+  corruptAnswers?: number;
 }
 
 const PKCS8_ED25519 = Buffer.from("302e020100300506032b657004220420", "hex");
@@ -108,13 +110,15 @@ export async function startFakeLiteserver(
   });
 
   const sockets = new Set<net.Socket>();
+  let corruptLeft = options.corruptAnswers ?? 0;
+  const corrupt = () => corruptLeft > 0 && corruptLeft-- > 0;
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
     socket.on("error", () => {});
     // Silent: read (so the client's close is noticed) but never answer.
     if (options.silent) socket.resume();
-    else serve(socket, xPrivate, options);
+    else serve(socket, xPrivate, options, corrupt);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
@@ -135,16 +139,18 @@ function serve(
   socket: net.Socket,
   xPrivate: ReturnType<typeof createPrivateKey>,
   options: FakeLiteserverOptions,
+  corrupt: () => boolean,
 ): void {
   let pending = Buffer.alloc(0);
   let tx: Cipheriv | null = null;
   let rx: Decipheriv | null = null;
 
-  const send = (payload: Buffer) => {
+  const send = (payload: Buffer, badHash = false) => {
     const nonce = randomBytes(32);
     const size = Buffer.alloc(4);
     size.writeUInt32LE(payload.length + 64);
     const hash = createHash("sha256").update(nonce).update(payload).digest();
+    if (badHash) hash[0] = hash[0]! ^ 0xff;
     socket.write(tx!.update(Buffer.concat([size, nonce, payload, hash])));
   };
 
@@ -182,7 +188,7 @@ function serve(
       const payload = pending.subarray(36, 4 + size - 32);
       pending = pending.subarray(4 + size);
       const answer = answerFor(payload, options);
-      if (answer) send(answer);
+      if (answer) send(answer, corrupt());
     }
   });
 }

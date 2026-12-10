@@ -3,6 +3,16 @@
 All notable changes to `@ton/ls` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.0.6] - 2026-12-10
+
+### Fixed
+
+- `LiteConnection`: a corrupted ADNL stream (seen after a network drop) made adnl
+  throw `ADNLPacket: Bad packet hash.` inside the socket's `data` listener, where
+  nothing can catch it; under Node the process exited with an uncaught exception.
+  The connection is now dropped instead and reconnects after `reconnectMs`;
+  queries still pending are sent again on the new connection.
+
 ## [0.0.5] - 2026-10-07
 
 ### Changed
@@ -33,5 +43,6 @@ All notable changes to `@ton/ls` are documented here. The format follows
 - The published package contains only `src`, the README, this changelog and the
   license (no tests or tsconfig).
 
+[0.0.6]: https://github.com/hos/ton-tools/releases/tag/ton-ls-v0.0.6
 [0.0.5]: https://github.com/hos/ton-tools/releases/tag/ton-ls-v0.0.5
 [0.0.4]: https://github.com/hos/ton-tools/releases/tag/ton-ls-v0.0.4
