@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import net from "node:net";
 import { LiteClient } from "ton-lite-client";
 import { Functions } from "ton-lite-client/dist/schema.js";
@@ -8,6 +8,7 @@ import { startFakeLiteserver, TIP } from "./fixtures/fake-liteserver.ts";
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
+  mock.restore();
 });
 
 async function fakeServer(options?: Parameters<typeof startFakeLiteserver>[0]) {
@@ -95,6 +96,37 @@ describe("LiteConnection", () => {
     await until(() => server.connections === 1);
     engine.close();
     await until(() => server.connections === 0);
+  });
+
+  test("a corrupted packet drops the connection instead of throwing out of the socket", async () => {
+    // Node reports an error thrown by a socket's `data` listener as an uncaught
+    // exception (Bun turns it into a socket `error`), so record what escapes it.
+    const escaped: unknown[] = [];
+    const emit = net.Socket.prototype.emit;
+    spyOn(net.Socket.prototype, "emit").mockImplementation(function (
+      this: net.Socket,
+      event: string | symbol,
+      ...args: unknown[]
+    ) {
+      try {
+        return emit.call(this, event, ...args);
+      } catch (error) {
+        if (event === "data") escaped.push(error);
+        throw error;
+      }
+    });
+    const server = await fakeServer({ corruptAnswers: 1 });
+    const engine = connectTo(server, 10);
+    let closes = 0;
+    engine.on("close", () => closes++);
+    await until(() => engine.isReady());
+    // The first answer has a bad hash: the connection is dropped, the query is sent
+    // again on the next connection and answered there.
+    const info = await new LiteClient({ engine }).getMasterchainInfoExt();
+    expect(info.last.seqno).toBe(TIP.seqno);
+    expect(closes).toBe(1);
+    expect(engine.isReady()).toBe(true);
+    expect(escaped).toEqual([]);
   });
 
   test("reconnects after the connection drops, never after close()", async () => {

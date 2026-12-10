@@ -25,6 +25,12 @@ interface PendingQuery {
  * half-closes the socket (it stays open until the peer answers the FIN) and does
  * nothing while the handshake keys are still being generated, after which
  * `connect()` would open the socket anyway.
+ *
+ * It also never throws out of the socket's `data` listener: adnl (1.0.3) throws
+ * `ADNLPacket: Bad packet hash.` there on a corrupted stream, which no caller can
+ * catch and which Node turns into an uncaught exception that ends the process.
+ * Here any error while reading destroys the connection instead; its `close`
+ * schedules the reconnect.
  */
 class AdnlConnection extends ADNLClientTCP {
   private destroyed = false;
@@ -32,6 +38,16 @@ class AdnlConnection extends ADNLClientTCP {
   override async connect(): Promise<void> {
     await this.onBeforeConnect();
     if (!this.destroyed) this.socket.connect(this.port, this.host);
+  }
+
+  protected override onData(data: Buffer): void {
+    if (this.destroyed) return;
+    try {
+      super.onData(data);
+    } catch {
+      // The stream can't be resynchronised after a bad packet: drop the connection.
+      this.destroy();
+    }
   }
 
   destroy(): void {
