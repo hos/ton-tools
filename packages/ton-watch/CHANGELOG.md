@@ -5,6 +5,21 @@ All notable changes to ton-watch are documented here. The format follows
 [stability policy](docs/stability.md) (semver, where a 0.x minor release
 may break and a patch release never does).
 
+## [0.2.3] - 2026-12-12
+
+### Added
+
+- `LiteSource` option `maxRequestsPerSecond`: caps liteserver queries per second
+  across all of the source's servers together (paid plans such as TON Console
+  limit the account, not each server), spacing them evenly. No cap unless set.
+  See [liteservers](docs/liteservers.md#staying-under-a-rate-limit).
+
+### Fixed
+
+- Liteserver error code 228 (TON Console's answer over its rate limit) is now
+  classified as `rate_limit`, so that server cools down instead of the refusal
+  counting as an ordinary failure. Requires `@ton/ls` 0.0.7.
+
 ## [0.2.2] - 2026-12-10
 
 ### Fixed
@@ -134,6 +149,7 @@ must be published first (it provides `LiteConnection`).
   `/metrics` (Prometheus, with `ton_watch_build_info` and opt-in per-address
   series), `/status` (unstable).
 
+[0.2.3]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.2.3
 [0.2.2]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.2.2
 [0.2.1]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.2.1
 [0.2.0]: https://github.com/hos/ton-tools/releases/tag/ton-watch-v0.2.0

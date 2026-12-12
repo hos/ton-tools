@@ -1151,6 +1151,14 @@ export interface LiteSourceOptions extends ServerPoolOptions {
     maxBlocksPerTick?: number;
     /** `findTxNear` gives up after looking at this many shard blocks. Default 128. */
     maxProbeBlocks?: number;
+    /**
+     * Cap on liteserver queries per second, shared by all `servers` and
+     * `archiveServers` together (a paid plan's limit is per account, not per
+     * server). Queries are spaced evenly, `1000 / maxRequestsPerSecond` ms apart, so
+     * no window holds more than its share; set it a little under the plan's limit.
+     * Default: no cap.
+     */
+    maxRequestsPerSecond?: number;
 }
 /**
  * The server pool of a `LiteSource`. Internal: for tests and benchmarks that make

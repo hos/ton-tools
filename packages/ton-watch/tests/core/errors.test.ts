@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { LiteServerError } from "@ton/ls";
 
 import { classifyError, type ErrorKind, errorMessage } from "../../src/core/errors";
 
@@ -15,6 +16,20 @@ describe("error classification", () => {
     ["something else", "unknown"],
   ])("%s → %s", (msg, kind) => {
     expect(classifyError(new Error(msg))).toBe(kind as ErrorKind);
+  });
+});
+
+describe("liteserver error codes", () => {
+  const withCode = (code: unknown, message: string) => Object.assign(new Error(message), { code });
+
+  test("code 228 (TON Console over its rate limit) is a rate limit, whatever the message", () => {
+    expect(classifyError(withCode(228, "account limit"))).toBe("rate_limit");
+    expect(classifyError(new LiteServerError(228, ""))).toBe("rate_limit");
+  });
+
+  test("other codes fall back to the message", () => {
+    expect(classifyError(withCode(651, "cannot load block"))).toBe("archive_unavailable");
+    expect(classifyError(withCode("228", "something else"))).toBe("unknown");
   });
 });
 

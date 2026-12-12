@@ -3,4 +3,4 @@
  * `package.json`, which is not part of the published JSR package;
  * `tests/version.test.ts` keeps it equal to `package.json` and `jsr.json`.
  */
-export const VERSION: string = "0.2.2";
+export const VERSION: string = "0.2.3";

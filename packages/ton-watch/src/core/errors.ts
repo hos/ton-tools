@@ -118,12 +118,21 @@ const ERROR_PATTERNS: readonly (readonly [ErrorKind, RegExp])[] = [
   ["network", /engine is closed|socket|econn|ehostunreach|epipe|closed|reset|connect/i],
 ];
 
+/**
+ * `liteServer.error` codes that mean "slow down": 228 is what TON Console's paid
+ * liteservers answer over the plan's requests-per-second limit.
+ */
+const RATE_LIMIT_CODES: ReadonlySet<number> = new Set([228]);
+
 /** Maps a liteserver / transport error to a kind the retry policy understands. */
 export function classifyError(error: unknown): ErrorKind {
   // By code, not `instanceof`: the error may come from another copy of ton-watch.
   if (isTonWatchError(error) && error.code.startsWith("SOURCE_")) {
     return (error as SourceError).kind;
   }
+  // A numeric code is a liteserver's own (`LiteServerError` from @ton/ls).
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === "number" && RATE_LIMIT_CODES.has(code)) return "rate_limit";
   const message = errorMessage(error);
   for (const [kind, pattern] of ERROR_PATTERNS) {
     if (pattern.test(message)) return kind;

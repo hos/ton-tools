@@ -3,6 +3,17 @@
 All notable changes to `@ton/ls` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.0.7] - 2026-12-12
+
+### Added
+
+- `RequestPacer`: spaces queries evenly under a requests-per-second limit. Pass one
+  shared instance as `LiteConnectionOptions.pacer` to every connection that counts
+  against the same limit (a paid plan's servers). No pacing unless given.
+- `LiteServerError`: a `liteServer.error` answer now rejects with this `Error`
+  subclass, which keeps the server's numeric `code` (e.g. 228 over TON Console's
+  rate limit) next to the message. Existing `message` checks keep working.
+
 ## [0.0.6] - 2026-12-10
 
 ### Fixed
@@ -43,6 +54,7 @@ All notable changes to `@ton/ls` are documented here. The format follows
 - The published package contains only `src`, the README, this changelog and the
   license (no tests or tsconfig).
 
+[0.0.7]: https://github.com/hos/ton-tools/releases/tag/ton-ls-v0.0.7
 [0.0.6]: https://github.com/hos/ton-tools/releases/tag/ton-ls-v0.0.6
 [0.0.5]: https://github.com/hos/ton-tools/releases/tag/ton-ls-v0.0.5
 [0.0.4]: https://github.com/hos/ton-tools/releases/tag/ton-ls-v0.0.4
