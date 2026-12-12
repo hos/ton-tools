@@ -4,6 +4,7 @@ import { ADNLClientTCP } from "adnl";
 import type { LiteEngine } from "ton-lite-client";
 import { Codecs, Functions } from "ton-lite-client/dist/schema.js";
 import { type TLFunction, TLReadBuffer, TLWriteBuffer } from "ton-tl";
+import type { RequestPacer } from "./pacer.ts";
 
 /** Same default as ton-lite-client: also the server-side `waitMasterchainSeqno` timeout. */
 const DEFAULT_QUERY_TIMEOUT_MS = 5_000;
@@ -11,6 +12,20 @@ const DEFAULT_QUERY_TIMEOUT_MS = 5_000;
 const DEFAULT_RECONNECT_MS = 10_000;
 /** `liteServer.error` constructor id: the answer is an error, not the response. */
 const LITE_SERVER_ERROR = -1146494648;
+
+/**
+ * A `liteServer.error` answer: the server refused the query. `code` is the
+ * server's error code (e.g. 228 when a paid provider's rate limit is exceeded).
+ */
+export class LiteServerError extends Error {
+  override name = "LiteServerError";
+  readonly code: number;
+
+  constructor(code: number, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
 
 interface PendingQuery {
   packet: Buffer;
@@ -64,6 +79,11 @@ export interface LiteConnectionOptions {
   publicKey: Buffer;
   /** Delay before reconnecting after the connection dropped. Default 10s. */
   reconnectMs?: number;
+  /**
+   * Paces this connection's queries; share one `RequestPacer` between the
+   * connections that count against the same rate limit. Default: no pacing.
+   */
+  pacer?: Pick<RequestPacer, "take">;
 }
 
 /**
@@ -82,6 +102,7 @@ export class LiteConnection extends EventEmitter implements LiteEngine {
   readonly host: string;
   readonly publicKey: Buffer;
   private readonly reconnectMs: number;
+  private readonly pacer: Pick<RequestPacer, "take"> | undefined;
   private client: AdnlConnection | null = null;
   private ready = false;
   private closed = false;
@@ -93,6 +114,7 @@ export class LiteConnection extends EventEmitter implements LiteEngine {
     this.host = args.host;
     this.publicKey = args.publicKey;
     this.reconnectMs = args.reconnectMs ?? DEFAULT_RECONNECT_MS;
+    this.pacer = args.pacer;
     this.connect();
   }
 
@@ -108,13 +130,24 @@ export class LiteConnection extends EventEmitter implements LiteEngine {
 
   /**
    * Sends one query; rejects with `Timeout` after `timeout` ms (default 5s), with
-   * the server's message on a `liteServer.error`, and with `Engine is closed` once
-   * closed. Queries made before the connection is ready are sent when it is.
+   * a `LiteServerError` on a `liteServer.error`, and with `Engine is closed` once
+   * closed. Queries made before the connection is ready are sent when it is. With
+   * a `pacer`, the query waits for its slot first; the timeout starts after that.
    */
   query<REQ, RES>(
     f: TLFunction<REQ, RES>,
     req: REQ,
     args: { timeout?: number; awaitSeqno?: number } = {},
+  ): Promise<RES> {
+    if (this.closed) return Promise.reject(new Error("Engine is closed"));
+    if (!this.pacer) return this.send(f, req, args);
+    return this.pacer.take().then(() => this.send(f, req, args));
+  }
+
+  private send<REQ, RES>(
+    f: TLFunction<REQ, RES>,
+    req: REQ,
+    args: { timeout?: number; awaitSeqno?: number },
   ): Promise<RES> {
     if (this.closed) return Promise.reject(new Error("Engine is closed"));
     const timeout = args.timeout ?? DEFAULT_QUERY_TIMEOUT_MS;
@@ -234,7 +267,7 @@ export class LiteConnection extends EventEmitter implements LiteEngine {
     try {
       if (message.answer.readInt32LE(0) === LITE_SERVER_ERROR) {
         const error = Codecs.liteServer_Error.decode(new TLReadBuffer(message.answer));
-        query.reject(new Error(error.message));
+        query.reject(new LiteServerError(error.code, error.message));
       } else {
         query.resolve(query.decode(new TLReadBuffer(message.answer)));
       }

@@ -1,5 +1,11 @@
 import { Address, Cell } from "@ton/core";
-import { getServers, LiteConnection, type LsConfig, type ServerDefinition } from "@ton/ls";
+import {
+  getServers,
+  LiteConnection,
+  type LsConfig,
+  RequestPacer,
+  type ServerDefinition,
+} from "@ton/ls";
 import { LiteClient } from "ton-lite-client";
 import type {
   liteServer_accountState,
@@ -17,6 +23,7 @@ import type { TxId, TxRecord } from "../../core/types";
 import { Metrics } from "../../metrics/metrics";
 import { sleep } from "../../util/async";
 import { silentLogger } from "../../util/logger";
+import { invalidOption } from "../../util/validate";
 import type {
   BlockRef,
   ChainTip,
@@ -46,6 +53,14 @@ export interface LiteSourceOptions extends ServerPoolOptions {
   maxBlocksPerTick?: number;
   /** `findTxNear` gives up after looking at this many shard blocks. Default 128. */
   maxProbeBlocks?: number;
+  /**
+   * Cap on liteserver queries per second, shared by all `servers` and
+   * `archiveServers` together (a paid plan's limit is per account, not per
+   * server). Queries are spaced evenly, `1000 / maxRequestsPerSecond` ms apart, so
+   * no window holds more than its share; set it a little under the plan's limit.
+   * Default: no cap.
+   */
+  maxRequestsPerSecond?: number;
 }
 
 /** Liteservers cap `getTransactions` at 16 per call. */
@@ -128,6 +143,10 @@ export class LiteSource implements TxSource {
     const logger = options.logger ?? silentLogger;
     const primary = await getServers(options.servers ?? "mainnet");
     const archive = options.archiveServers ? await getServers(options.archiveServers) : [];
+    const pacer =
+      options.maxRequestsPerSecond === undefined
+        ? undefined
+        : pacerFor(options.maxRequestsPerSecond);
 
     const engines: LiteConnection[] = [];
     const members: PoolMember<LiteClient>[] = [];
@@ -137,7 +156,11 @@ export class LiteSource implements TxSource {
       if (seenHosts.has(host)) return;
       seenHosts.add(host);
       // Connection errors surface as failed calls; the engine reconnects by itself.
-      const engine = new LiteConnection({ host, publicKey: Buffer.from(config.id.key, "base64") });
+      const engine = new LiteConnection({
+        host,
+        publicKey: Buffer.from(config.id.key, "base64"),
+        pacer,
+      });
       engines.push(engine);
       members.push({
         id: host,
@@ -515,6 +538,13 @@ function formatIpv4(ip: number): string {
   return [unsigned >>> 24, (unsigned >>> 16) & 255, (unsigned >>> 8) & 255, unsigned & 255].join(
     ".",
   );
+}
+
+function pacerFor(maxRequestsPerSecond: number): RequestPacer {
+  if (!Number.isFinite(maxRequestsPerSecond) || maxRequestsPerSecond <= 0) {
+    throw invalidOption("maxRequestsPerSecond", "must be a positive number");
+  }
+  return new RequestPacer(maxRequestsPerSecond);
 }
 
 /**

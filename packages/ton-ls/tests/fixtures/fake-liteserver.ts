@@ -33,6 +33,8 @@ export interface FakeLiteserverOptions {
   silent?: boolean;
   /** Answer queries other than the tip ones with this error instead of never. */
   errorMessage?: string;
+  /** Code of those errors. Default 651. */
+  errorCode?: number;
   /** Send this many answers (counted across connections) with a wrong packet hash. */
   corruptAnswers?: number;
 }
@@ -234,7 +236,7 @@ function answerFor(payload: Buffer, options: FakeLiteserverOptions): Buffer | nu
     );
   } else if (options.errorMessage !== undefined) {
     Codecs.liteServer_Error.encode(
-      { kind: "liteServer.error", code: 651, message: options.errorMessage },
+      { kind: "liteServer.error", code: options.errorCode ?? 651, message: options.errorMessage },
       writer,
     );
   } else {

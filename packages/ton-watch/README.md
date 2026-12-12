@@ -74,6 +74,24 @@ if (jettons) credit(jettons.sender, jettons.amount, jettons.comment, jettons.jet
 
 Notifications from any other wallet are ignored, so nobody can fake a deposit.
 
+### Use a paid liteserver plan
+
+Paid plans (e.g. TON Console) give you your own servers and a requests-per-second
+limit per account. Cap ton-watch a little below it; the cap is shared by all the
+servers you pass:
+
+```ts
+const source = await LiteSource.connect({
+  servers: [{ ip, port, id: { key } }, /* … */], // as in a global config
+  maxRequestsPerSecond: 8, // plan limit 10/s
+});
+```
+
+Queries are spaced evenly, so new transactions arrive a little later when the cap
+is below what ton-watch would use. A refusal over the limit (liteserver error code
+228, or a "too many requests" message) cools that server down and retries. Details in
+[Liteservers and history](docs/liteservers.md).
+
 ### Run it as a service that calls your webhook
 
 No code on the indexing side: a one-line file and environment variables.

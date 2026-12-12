@@ -8,8 +8,9 @@ How ton-watch uses public liteservers, how far back they go, and the optional to
 fastest and least loaded first, a bounded number of requests per server, and per
 error kind:
 
-- **rate limited** → that server cools down (exponential, capped at 30s); the call
-  moves on.
+- **rate limited** (liteserver error code 228, as TON Console answers, or a
+  "too many requests"-style message) → that server cools down (exponential,
+  capped at 30s); the call moves on.
 - **timeout / network** → short cooldown, retry elsewhere.
 - **not found** → try the other servers, then the archival ones
   (`archiveServers` / `TON_WATCH_ARCHIVE_NETWORK`). A range nobody serves is retried
@@ -18,6 +19,19 @@ error kind:
   instead of answering "not found" for something it has not seen yet.
 - Every page is checked before it is written: it must start at the requested
   transaction and every prev link inside it must hold.
+
+## Staying under a rate limit
+
+`maxRequestsPerSecond` caps liteserver queries per second for the whole
+`LiteSource`: every server, regular and archival, draws from one budget, because
+a paid plan limits the account, not each server. Queries are spaced evenly,
+`1000 / maxRequestsPerSecond` ms apart, so any 10 s window holds at most
+`10 × maxRequestsPerSecond + 1`. Network jitter can bunch them on arrival, so
+leave some margin: `8` for a plan of 10/s. No cap by default.
+
+The cap counts queries, not calls: a `getTip` is two queries. When the indexer
+wants more than the cap, it simply waits, so new transactions show up later
+instead of being refused.
 
 ## How far back public liteservers go
 

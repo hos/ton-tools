@@ -2,7 +2,8 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import net from "node:net";
 import { LiteClient } from "ton-lite-client";
 import { Functions } from "ton-lite-client/dist/schema.js";
-import { LiteConnection } from "../src/lite-connection.ts";
+import { LiteConnection, LiteServerError } from "../src/lite-connection.ts";
+import { RequestPacer } from "../src/pacer.ts";
 import { startFakeLiteserver, TIP } from "./fixtures/fake-liteserver.ts";
 
 const cleanup: (() => unknown)[] = [];
@@ -17,11 +18,16 @@ async function fakeServer(options?: Parameters<typeof startFakeLiteserver>[0]) {
   return server;
 }
 
-function connectTo(server: { port: number; publicKey: string }, reconnectMs?: number) {
+function connectTo(
+  server: { port: number; publicKey: string },
+  reconnectMs?: number,
+  pacer?: RequestPacer,
+) {
   const engine = new LiteConnection({
     host: `tcp://127.0.0.1:${server.port}`,
     publicKey: Buffer.from(server.publicKey, "base64"),
     reconnectMs,
+    pacer,
   });
   cleanup.push(() => engine.close());
   return engine;
@@ -58,10 +64,36 @@ describe("LiteConnection", () => {
     expect(info.last.seqno).toBe(TIP.seqno);
   });
 
-  test("a liteServer.error rejects with its message", async () => {
-    const engine = connectTo(await fakeServer({ errorMessage: "cannot load block" }));
+  test("a liteServer.error rejects with its message and code", async () => {
+    const engine = connectTo(
+      await fakeServer({ errorMessage: "cannot load block", errorCode: 228 }),
+    );
     await until(() => engine.isReady());
-    await expect(getTime(engine)).rejects.toThrow("cannot load block");
+    const error = await getTime(engine).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(LiteServerError);
+    expect(error).toMatchObject({ message: "cannot load block", code: 228 });
+  });
+
+  test("a shared pacer spaces the queries of every connection using it", async () => {
+    const pacer = new RequestPacer(20); // one query per 50 ms
+    const server = await fakeServer();
+    const engines = [connectTo(server, undefined, pacer), connectTo(server, undefined, pacer)];
+    await until(() => engines.every((engine) => engine.isReady()));
+    const answeredAt: number[] = [];
+    const startedAt = Date.now();
+    await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        new LiteClient({ engine: engines[i % 2]! })
+          .getMasterchainInfo()
+          .then(() => answeredAt.push(Date.now() - startedAt)),
+      ),
+    );
+    answeredAt.sort((a, b) => a - b);
+    // Six queries over two connections: the last starts 5 intervals after the first.
+    expect(answeredAt.at(-1)!).toBeGreaterThanOrEqual(5 * 50 - 5);
+    for (let i = 1; i < answeredAt.length; i++) {
+      expect(answeredAt[i]! - answeredAt[i - 1]!).toBeGreaterThan(30);
+    }
   });
 
   test("queries made before the connection is ready are sent once it is", async () => {

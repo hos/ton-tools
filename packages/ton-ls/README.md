@@ -83,6 +83,19 @@ socket (even mid-handshake) and rejects the queries still pending. Use it instea
 of ton-lite-client's `LiteSingleEngine`, which keeps reconnecting after `close()`,
 so a process using it does not exit.
 
+A server's refusal (`liteServer.error`) rejects with a `LiteServerError` carrying
+the server's `code`.
+
+To stay under a provider's requests-per-second limit, give the connections that
+share it one `RequestPacer`: it spaces their queries evenly, `1000 / rps` ms apart.
+
+```ts
+const pacer = new RequestPacer(8); // at most ~8 queries/s over all of them
+const connections = servers.map(
+  ({ host, publicKey }) => new LiteConnection({ host, publicKey, pacer }),
+);
+```
+
 `filterLiteServers()` and `benchmark()` close their own connections before they
 resolve, so a benchmark never keeps the process alive either.
 
